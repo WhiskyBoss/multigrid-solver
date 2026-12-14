@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多重網格求解器 Multigrid Solver</title>
+<style>
+:root{--bg:#160f1e;--card:#221631;--card2:#2b1d40;--ink:#f6efff;--mut:#c2aed9;--acc:#c792ff;--acc2:#ffb454;--bad:#ff7a90;--line:#453064}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:radial-gradient(900px 500px at 85% -10%,#3a2560,var(--bg));color:var(--ink);line-height:1.55}
+.wrap{max-width:1080px;margin:0 auto;padding:18px 14px 44px}
+h1{font-size:clamp(1.5rem,5vw,2.4rem);margin:.2em 0 .1em}h2{font-size:1.12rem;margin:.2em 0 .5em}
+.sub{color:var(--mut);margin:0 0 14px}.grid{display:grid;gap:14px}@media(min-width:860px){.grid{grid-template-columns:330px 1fr}}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+label{display:block;font-size:.86rem;color:var(--mut);margin:12px 0 4px}
+select{width:100%;padding:10px;border-radius:10px;border:1px solid var(--line);background:#1a1029;color:var(--ink);font-size:1rem}
+input[type=range]{width:100%;accent-color:var(--acc)}
+button{background:var(--acc);color:#22093f;border:0;border-radius:11px;padding:11px 14px;font-weight:700;font-size:.98rem;cursor:pointer;margin:6px 6px 0 0}
+button.ghost{background:transparent;color:var(--acc2);border:1px solid var(--acc2)}button:active{transform:scale(.98)}
+canvas{width:100%;height:auto;display:block;background:#120a1f;border:1px solid var(--line);border-radius:12px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:9px;margin-top:12px}
+.stat{background:#1a1029;border:1px solid var(--line);border-radius:12px;padding:10px}.stat b{display:block;font-size:1.02rem;color:var(--acc2);word-break:break-all}.stat span{font-size:.78rem;color:var(--mut)}
+.note{color:var(--mut);font-size:.88rem}code{color:var(--acc)}
+footer{color:var(--mut);font-size:.82rem;margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+.badge{display:inline-block;background:#3a2560;color:var(--acc);border-radius:999px;padding:2px 10px;font-size:.78rem;margin-right:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<span class="badge">幾何多重網格</span><span class="badge">V-cycle · 限制 / 延拓 · 平滑</span>
+<h1>多重網格求解器</h1>
+<p class="sub">Multigrid Solver — 解單位正方形上的 Poisson 方程式 −Δu = f（Dirichlet 邊界 u=0，五點差分）。Gauss–Seidel 只能快速消除高頻誤差；低頻誤差搬到粗網格上就變成高頻，於是 V-cycle 以與網格大小幾乎無關的收斂因子（約 0.1／循環）收斂。</p>
+</header>
+
+<div class="grid">
+<section class="card" aria-label="控制">
+<h2>設定</h2>
+<label for="gridSize">最細網格（每邊點數，含邊界）</label>
+<select id="gridSize">
+<option value="17">17 × 17</option>
+<option value="33">33 × 33</option>
+<option value="65" selected>65 × 65</option>
+<option value="129">129 × 129</option>
+</select>
+<label for="rhs">右端項 f</label>
+<select id="rhs">
+<option value="manufactured">製造解 f = 2π²sin(πx)sin(πy)（真解 sin πx·sin πy）</option>
+<option value="constant">常數 f = 1（無解析解對照）</option>
+<option value="bump">高斯源 f = 40·exp(−60((x−.5)²+(y−.5)²))</option>
+</select>
+<label for="smoother">平滑器（smoother）</label>
+<select id="smoother">
+<option value="gs">Gauss–Seidel（字典序）</option>
+<option value="rbgs">紅黑 Gauss–Seidel</option>
+<option value="jacobi">加權 Jacobi（ω = 4/5）</option>
+</select>
+<label for="pre">前平滑次數 ν₁：<span id="preVal">2</span></label>
+<input type="range" id="pre" min="0" max="5" step="1" value="2">
+<label for="post">後平滑次數 ν₂：<span id="postVal">2</span></label>
+<input type="range" id="post" min="0" max="5" step="1" value="2">
+<label for="cycles">V-cycle 次數：<span id="cyclesVal">10</span></label>
+<input type="range" id="cycles" min="1" max="20" step="1" value="10">
+<div>
+<button id="runBtn">執行 V-cycle</button>
+<button id="playBtn" class="ghost">▶ 逐循環播放</button>
+<button id="compareBtn" class="ghost">與單網格 GS 比較</button>
+</div>
+<label for="frame">循環幀：<span id="frameVal">–</span></label>
+<input type="range" id="frame" min="0" max="0" step="1" value="0">
+<p class="note" id="compareNote">誠實標示：本頁是標準幾何多重網格——全加權限制（full-weighting restriction）、雙線性延拓（bilinear prolongation）、修正格式（correction scheme），最粗網格 3×3 直接求解。僅限規則網格與常係數 Poisson；一般幾何／變係數問題需代數多重網格（AMG）。</p>
+</section>
+
+<section>
+<div class="card">
+<h2>解 u(x,y) 熱圖 ＆ 殘差衰減</h2>
+<canvas id="plot" width="760" height="430" aria-label="解熱圖與殘差衰減圖"></canvas>
+<p class="note">左：目前幀的 u 熱圖（邊界為 0）。右：每 V-cycle 後的殘差範數 ‖f−A<sub>h</sub>u‖（對數尺度）；斜率即收斂因子，換更大網格斜率幾乎不變——這是多重網格的招牌。</p>
+<div class="stats">
+<div class="stat"><b id="stRes">–</b><span>最終殘差範數 ‖r‖₂（h 加權）</span></div>
+<div class="stat"><b id="stFactor">–</b><span>平均收斂因子／V-cycle</span></div>
+<div class="stat"><b id="stErr">–</b><span>與真解最大誤差（製造解時）</span></div>
+<div class="stat"><b id="stWork">–</b><span>工作量（細網格平滑掃描等價）</span></div>
+</div>
+</div>
+</section>
+</div>
+
+<div class="card" style="margin-top:14px">
+<h2>V-cycle 一步步在做什麼？</h2>
+<p class="note">① <b>前平滑</b>：在細網格做 ν₁ 次 Gauss–Seidel，高頻誤差迅速消失，剩下平滑的低頻誤差。② <b>限制</b>：把殘差 r = f − A<sub>h</sub>u 用全加權模板 <code>[1 2 1; 2 4 2; 1 2 1]/16</code> 搬到粗網格（間距 2h）。③ <b>遞迴</b>：在粗網格解誤差方程式 A<sub>2h</sub>e = r<sub>2h</sub>（同樣 V-cycle，直到 3×3 直接解）。④ <b>延拓</b>：雙線性插值把修正 e 搬回細網格，u ← u + e。⑤ <b>後平滑</b>：ν₂ 次平滑清掉延拓引入的高頻。總成本每循環約 4/3 倍單次細網格掃描，卻把誤差乘上約 0.1——總工作量 O(N)，是最佳階（optimal）求解器。</p>
+</div>
+<footer>免責聲明：本網站為非營利教育用途，內容僅供學習數值方法，模擬結果為教學模型，不構成工程或其他專業建議。所有計算皆在本機瀏覽器完成，不上傳任何資料。</footer>
+</div>
+
+<script>
+"use strict";
+/* Grids: N x N points including boundary, N = 2^k + 1, h = 1/(N-1).
+   Operator A u = (4u - u_left - u_right - u_down - u_up) / h^2  (=-Laplacian, Dirichlet 0).
+   Fields are flat Float64Array, index j*N+i (i=x index, j=y index). */
+function makeField(N){return new Float64Array(N*N);}
+function rhsField(N,type){
+  const f=makeField(N),h=1/(N-1);
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+    const x=i*h,y=j*h;let v=0;
+    if(type==="constant")v=1;
+    else if(type==="bump")v=40*Math.exp(-60*((x-0.5)*(x-0.5)+(y-0.5)*(y-0.5)));
+    else v=2*Math.PI*Math.PI*Math.sin(Math.PI*x)*Math.sin(Math.PI*y);
+    f[j*N+i]=(i===0||j===0||i===N-1||j===N-1)?0:v;
+  }
+  return f;
+}
+function exactField(N){const u=makeField(N),h=1/(N-1);
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++)u[j*N+i]=Math.sin(Math.PI*i*h)*Math.sin(Math.PI*j*h);
+  return u;}
+function residual(u,f,N){
+  const h=1/(N-1),r=makeField(N),inv=1/(h*h);
+  for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){const k=j*N+i;
+    r[k]=f[k]-(4*u[k]-u[k-1]-u[k+1]-u[k-N]-u[k+N])*inv;}
+  return r;
+}
+function normH(v,N){const h=1/(N-1);let s=0;for(let k=0;k<v.length;k++)s+=v[k]*v[k];return h*Math.sqrt(s);}
+function residualNorm(u,f,N){return normH(residual(u,f,N),N);}
+
+/* ---------- smoothers (in place) ---------- */
+function smoothGS(u,f,N,sweeps){
+  const h=1/(N-1),h2=h*h;
+  for(let s=0;s<sweeps;s++)
+    for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){const k=j*N+i;
+      u[k]=0.25*(h2*f[k]+u[k-1]+u[k+1]+u[k-N]+u[k+N]);}
+  return u;
+}
+function smoothRBGS(u,f,N,sweeps){
+  const h=1/(N-1),h2=h*h;
+  for(let s=0;s<sweeps;s++)for(let color=0;color<2;color++)
+    for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){
+      if(((i+j)&1)!==color)continue;const k=j*N+i;
+      u[k]=0.25*(h2*f[k]+u[k-1]+u[k+1]+u[k-N]+u[k+N]);}
+  return u;
+}
+function smoothJacobi(u,f,N,sweeps,omega){
+  const h=1/(N-1),h2=h*h,w=(omega===undefined?0.8:omega);
+  for(let s=0;s<sweeps;s++){
+    const old=Float64Array.from(u);
+    for(let j=1;j<N-1;j++)for(let i=1;i<N-1;i++){const k=j*N+i;
+      const gs=0.25*(h2*f[k]+old[k-1]+old[k+1]+old[k-N]+old[k+N]);
+      u[k]=(1-w)*old[k]+w*gs;}
+  }
+  return u;
+}
+function smooth(u,f,N,sweeps,kind){
+  if(sweeps<=0)return u;
+  if(kind==="rbgs")return smoothRBGS(u,f,N,sweeps);
+  if(kind==="jacobi")return smoothJacobi(u,f,N,sweeps);
+  return smoothGS(u,f,N,sweeps);
+}
+/* ---------- transfer operators ---------- */
+/* full-weighting restriction: fine N -> coarse (N+1)/2 */
+function restrictField(r,N){
+  const Nc=(N+1)/2,rc=makeField(Nc);
+  for(let J=1;J<Nc-1;J++)for(let I=1;I<Nc-1;I++){
+    const i=2*I,j=2*J,k=j*N+i;
+    rc[J*Nc+I]=(4*r[k]+2*(r[k-1]+r[k+1]+r[k-N]+r[k+N])
+      +(r[k-N-1]+r[k-N+1]+r[k+N-1]+r[k+N+1]))/16;
+  }
+  return rc;
+}
+/* bilinear prolongation: coarse Nc -> fine N=2*Nc-1 (returns correction field) */
+function prolongField(ec,Nc){
+  const N=2*Nc-1,e=makeField(N);
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+    const I=i>>1,J=j>>1,fx=i&1,fy=j&1;
+    const c00=ec[J*Nc+I];
+    const c10=(I+1<Nc)?ec[J*Nc+I+1]:0;
+    const c01=(J+1<Nc)?ec[(J+1)*Nc+I]:0;
+    const c11=(I+1<Nc&&J+1<Nc)?ec[(J+1)*Nc+I+1]:0;
+    if(!fx&&!fy)e[j*N+i]=c00;
+    else if(fx&&!fy)e[j*N+i]=0.5*(c00+c10);
+    else if(!fx&&fy)e[j*N+i]=0.5*(c00+c01);
+    else e[j*N+i]=0.25*(c00+c10+c01+c11);
+  }
+  return e;
+}
+/* ---------- V-cycle (correction scheme, recursive) ---------- */
+function vCycle(u,f,N,opts,work){
+  opts=opts||{};
+  const pre=opts.pre===undefined?2:opts.pre,post=opts.post===undefined?2:opts.post;
+  const kind=opts.smoother||"gs";
+  if(N<=3){ /* coarsest: one interior point, solve exactly */
+    const h=1/(N-1);u[N+1]=0.25*h*h*f[N+1];
+    if(work)work.units+=1/9;
+    return u;
+  }
+  smooth(u,f,N,pre,kind);
+  const r=residual(u,f,N);
+  const rc=restrictField(r,N);
+  const Nc=(N+1)/2,ec=makeField(Nc);
+  vCycle(ec,rc,Nc,opts,work);
+  const e=prolongField(ec,Nc);
+  for(let k=0;k<u.length;k++)u[k]+=e[k];
+  /* enforce Dirichlet boundary exactly */
+  for(let i=0;i<N;i++){u[i]=0;u[(N-1)*N+i]=0;u[i*N]=0;u[i*N+N-1]=0;}
+  smooth(u,f,N,post,kind);
+  if(work)work.units+=(pre+post); /* caller scales by level size ratio */
+  return u;
+}
+/* work accounting: sum over levels of sweeps * (N_level/N_fine)^2, done by instrumented recursion */
+function vCycleWork(N,opts){
+  const pre=opts.pre===undefined?2:opts.pre,post=opts.post===undefined?2:opts.post;
+  let total=0,level=N;
+  while(level>3){total+=(pre+post)*(level/N)*(level/N);level=(level+1)/2;}
+  return total;
+}
+function solveMultigrid(opts){
+  opts=opts||{};
+  const N=opts.N||65,cycles=opts.cycles||10,type=opts.rhs||"manufactured";
+  const f=rhsField(N,type),u=makeField(N);
+  const history=[{cycle:0,residual:residualNorm(u,f,N),u:Float64Array.from(u)}];
+  for(let c=1;c<=cycles;c++){
+    vCycle(u,f,N,opts);
+    history.push({cycle:c,residual:residualNorm(u,f,N),u:Float64Array.from(u)});
+  }
+  const factors=[];
+  for(let c=1;c<history.length;c++)factors.push(history[c].residual/history[c-1].residual);
+  let geo=NaN;
+  if(factors.length){let s=0;for(const v of factors)s+=Math.log(v);geo=Math.exp(s/factors.length);}
+  let maxErr=null;
+  if(type==="manufactured"){const ex=exactField(N);maxErr=0;
+    for(let k=0;k<u.length;k++)maxErr=Math.max(maxErr,Math.abs(u[k]-ex[k]));}
+  return{u,f,N,history,factors,convergenceFactor:geo,maxErr,
+         workUnits:cycles*vCycleWork(N,opts),levels:Math.round(Math.log2(N-1))};
+}
+/* single-grid smoother-only iteration, for comparison */
+function solveSingleGrid(opts){
+  opts=opts||{};
+  const N=opts.N||65,type=opts.rhs||"manufactured",tol=opts.tol||1e-10,maxSweeps=opts.maxSweeps||200000;
+  const f=rhsField(N,type),u=makeField(N);
+  const r0=residualNorm(u,f,N);let sweeps=0,r=r0;
+  while(r>tol*r0&&sweeps<maxSweeps){
+    smooth(u,f,N,1,opts.smoother||"gs");sweeps++;
+    if(sweeps%10===0||sweeps<20)r=residualNorm(u,f,N);
+  }
+  r=residualNorm(u,f,N);
+  return{u,N,sweeps,residual:r,initialResidual:r0};
+}
+
+/* ---------- UI ---------- */
+const $=id=>document.getElementById(id);
+let result=null,timer=null;
+function colorScale(t){ /* 0..1 purple -> orange -> pale */
+  t=Math.max(0,Math.min(1,t));
+  const stops=[[26,16,41],[90,40,140],[199,146,255],[255,180,84],[255,244,214]];
+  const x=t*(stops.length-1),i=Math.min(stops.length-2,Math.floor(x)),fr=x-i;
+  const c=stops[i].map((v,k)=>Math.round(v+(stops[i+1][k]-v)*fr));
+  return"rgb("+c[0]+","+c[1]+","+c[2]+")";
+}
+function draw(frameIdx){
+  if(!result)return;
+  const frame=result.history[Math.min(frameIdx,result.history.length-1)];
+  $("frameVal").textContent="第 "+frame.cycle+" / "+(result.history.length-1)+" 循環，‖r‖="+frame.residual.toExponential(2);
+  $("frame").value=frameIdx;
+  const cv=$("plot"),ctx=cv.getContext&&cv.getContext("2d");if(!ctx)return;
+  const W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  const N=result.N,u=frame.u;
+  let umax=1e-12;for(const v of result.u)umax=Math.max(umax,Math.abs(v));
+  /* heatmap left */
+  const size=Math.min(W*0.46,H-70),x0=34,y0=34,cell=size/N;
+  for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+    ctx.fillStyle=colorScale(u[(N-1-j)*N+i]/umax);
+    ctx.fillRect(x0+i*cell,y0+j*cell,cell+0.6,cell+0.6);
+  }
+  ctx.strokeStyle="#453064";ctx.strokeRect(x0,y0,size,size);
+  ctx.fillStyle="#c2aed9";ctx.font="13px system-ui";
+  ctx.fillText("u(x,y)，第 "+frame.cycle+" 循環後",x0,22);
+  ctx.fillText("0",x0,H-16);ctx.fillText("x → 1",x0+size-44,H-16);
+  /* residual chart right */
+  const cx0=W*0.56,cx1=W-26,cy0=40,cy1=H-46;
+  ctx.strokeRect(cx0,cy0,cx1-cx0,cy1-cy0);
+  ctx.fillText("log10 ‖殘差‖ vs V-cycle",cx0+4,26);
+  const vals=result.history.map(h=>Math.log10(Math.max(h.residual,1e-17)));
+  let lo=Math.min.apply(null,vals.concat([-12])),hi=Math.max.apply(null,vals.concat([0]));
+  if(hi-lo<1)hi=lo+1;
+  const X=i=>cx0+(cx1-cx0)*(result.history.length>1?i/(result.history.length-1):0);
+  const Y=v=>cy1-(cy1-cy0)*(v-lo)/(hi-lo);
+  ctx.strokeStyle="#c792ff";ctx.lineWidth=2.4;ctx.beginPath();
+  vals.forEach((v,i)=>{i===0?ctx.moveTo(X(i),Y(v)):ctx.lineTo(X(i),Y(v));});
+  ctx.stroke();ctx.lineWidth=1;
+  ctx.fillStyle="#ffb454";
+  vals.forEach((v,i)=>{ctx.beginPath();ctx.arc(X(i),Y(v),i===frameIdx?6:3.5,0,2*Math.PI);ctx.fill();});
+  ctx.fillStyle="#c2aed9";
+  ctx.fillText(hi.toFixed(0),cx0-22,cy0+10);ctx.fillText(lo.toFixed(0),cx0-26,cy1);
+}
+function currentOpts(){
+  return{N:parseInt($("gridSize").value,10),rhs:$("rhs").value,smoother:$("smoother").value,
+         pre:parseInt($("pre").value,10),post:parseInt($("post").value,10),
+         cycles:parseInt($("cycles").value,10)};
+}
+function run(){
+  stopPlay();
+  result=solveMultigrid(currentOpts());
+  $("frame").max=result.history.length-1;
+  $("stRes").textContent=result.history[result.history.length-1].residual.toExponential(2);
+  $("stFactor").textContent=result.convergenceFactor.toFixed(3);
+  $("stErr").textContent=result.maxErr===null?"（無真解）":result.maxErr.toExponential(2);
+  $("stWork").textContent=result.workUnits.toFixed(1)+" 掃描等價";
+  draw(result.history.length-1);
+}
+function stopPlay(){if(timer){clearInterval(timer);timer=null;$("playBtn").textContent="▶ 逐循環播放";}}
+for(const id of["pre","post","cycles"]){
+  $(id).addEventListener("input",()=>{
+    $("preVal").textContent=$("pre").value;$("postVal").textContent=$("post").value;
+    $("cyclesVal").textContent=$("cycles").value;
+  });
+}
+for(const id of["gridSize","rhs","smoother","pre","post","cycles"])$(id).addEventListener("change",run);
+$("runBtn").addEventListener("click",run);
+$("frame").addEventListener("input",e=>{stopPlay();draw(parseInt(e.target.value,10));});
+$("playBtn").addEventListener("click",()=>{
+  if(timer){stopPlay();return;}
+  if(!result)run();
+  let i=0;draw(0);$("playBtn").textContent="⏸ 暫停";
+  timer=setInterval(()=>{i++;if(i>=result.history.length){stopPlay();return;}draw(i);},450);
+});
+$("compareBtn").addEventListener("click",()=>{
+  const o=currentOpts();
+  const t0=Date.now();
+  const sg=solveSingleGrid({N:o.N,rhs:o.rhs,smoother:o.smoother,tol:1e-10});
+  const mgCycles=Math.ceil(Math.log(1e-10)/Math.log(result?result.convergenceFactor:0.1));
+  $("compareNote").textContent="比較（殘差降到初始 1e-10 倍）：單網格 "+o.smoother.toUpperCase()+" 需 "+sg.sweeps+
+    " 次細網格掃描；多重網格約需 "+mgCycles+" 個 V-cycle ≈ "+(mgCycles*vCycleWork(o.N,o)).toFixed(1)+
+    " 掃描等價。網格越大差距越懸殊：單網格掃描數隨 N² 成長，V-cycle 數幾乎不變。（單網格計算耗時 "+(Date.now()-t0)+" ms）";
+});
+run();
+
+window.__app={makeField,rhsField,exactField,residual,residualNorm,normH,
+  smoothGS,smoothRBGS,smoothJacobi,smooth,restrictField,prolongField,
+  vCycle,vCycleWork,solveMultigrid,solveSingleGrid,
+  getResult:()=>result,run,draw};
+</script>
+</body>
+</html>
